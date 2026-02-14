@@ -14,7 +14,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as Haptics from 'expo-haptics';
 
 function MessageBubble({ message, isOwn, theme }: { message: Message; isOwn: boolean; theme: any }) {
-  const time = new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const time = new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
   return (
     <View style={[styles.bubbleRow, isOwn ? styles.bubbleRowRight : styles.bubbleRowLeft]}>
@@ -69,15 +69,15 @@ export default function ChatScreen() {
   const insets = useSafeAreaInsets();
   const [text, setText] = useState('');
   const [showActions, setShowActions] = useState(false);
+  const [messages, setMessages] = useState<Message[]>([]);
   const inputRef = useRef<TextInput>(null);
   const flatListRef = useRef<FlatList>(null);
 
   const chat = chats.find(c => c.id === id);
-  const messages = getMessages(id || '');
   const reversedMessages = [...messages].reverse();
 
   const otherParticipantId = chat?.type === 'direct'
-    ? chat.participants.find(p => p !== user?.id) || ''
+    ? (chat.participants?.find(p => p.userId !== user?.id)?.userId || '')
     : '';
   const otherContact = otherParticipantId ? getContact(otherParticipantId) : undefined;
   const chatName = chat?.type === 'direct' ? (otherContact?.name || chat?.name || '') : (chat?.name || '');
@@ -85,14 +85,28 @@ export default function ChatScreen() {
 
   const webTopInset = Platform.OS === 'web' ? 67 : 0;
 
+  useEffect(() => {
+    if (!id) return;
+    let mounted = true;
+    const load = async () => {
+      const msgs = await getMessages(id);
+      if (mounted) setMessages(msgs);
+    };
+    load();
+    const interval = setInterval(load, 3000);
+    return () => { mounted = false; clearInterval(interval); };
+  }, [id, getMessages]);
+
   const handleSend = useCallback(async () => {
     if (!text.trim() || !id) return;
     const msgText = text.trim();
     setText('');
     await sendMessage(id, { senderId: user?.id || '', text: msgText, type: 'text' });
+    const msgs = await getMessages(id);
+    setMessages(msgs);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     inputRef.current?.focus();
-  }, [text, id, user, sendMessage]);
+  }, [text, id, user, sendMessage, getMessages]);
 
   const handleSendVoice = useCallback(async () => {
     if (!id) return;
@@ -102,8 +116,10 @@ export default function ChatScreen() {
       type: 'voice',
       duration: Math.floor(Math.random() * 10) + 3,
     });
+    const msgs = await getMessages(id);
+    setMessages(msgs);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-  }, [id, user, sendMessage]);
+  }, [id, user, sendMessage, getMessages]);
 
   const handlePickImage = useCallback(async () => {
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -124,10 +140,12 @@ export default function ChatScreen() {
         type: msgType as 'image' | 'video',
         mediaUri: asset.uri,
       });
+      const msgs = await getMessages(id!);
+      setMessages(msgs);
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     }
     setShowActions(false);
-  }, [id, user, sendMessage]);
+  }, [id, user, sendMessage, getMessages]);
 
   const handleCamera = useCallback(async () => {
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
@@ -143,10 +161,12 @@ export default function ChatScreen() {
         type: 'image',
         mediaUri: result.assets[0].uri,
       });
+      const msgs = await getMessages(id!);
+      setMessages(msgs);
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     }
     setShowActions(false);
-  }, [id, user, sendMessage]);
+  }, [id, user, sendMessage, getMessages]);
 
   const renderMessage = useCallback(({ item }: { item: Message }) => {
     return <MessageBubble message={item} isOwn={item.senderId === user?.id} theme={theme} />;
@@ -170,15 +190,9 @@ export default function ChatScreen() {
           <Text style={[styles.chatHeaderName, { color: theme.text, fontFamily: 'Inter_600SemiBold' }]} numberOfLines={1}>
             {chatName}
           </Text>
-          {chat.type === 'direct' && otherContact ? (
-            <Text style={[styles.chatHeaderStatus, { color: otherContact.isOnline ? theme.online : theme.textTertiary, fontFamily: 'Inter_400Regular' }]}>
-              {otherContact.isOnline ? 'online' : 'offline'}
-            </Text>
-          ) : (
-            <Text style={[styles.chatHeaderStatus, { color: theme.textTertiary, fontFamily: 'Inter_400Regular' }]}>
-              {chat.participants.length} members
-            </Text>
-          )}
+          <Text style={[styles.chatHeaderStatus, { color: theme.textTertiary, fontFamily: 'Inter_400Regular' }]}>
+            {chat.participants?.length || 0} members
+          </Text>
         </View>
         <View style={styles.chatHeaderActions}>
           {chat.type === 'direct' && otherParticipantId ? (

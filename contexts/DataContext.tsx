@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, useEffect, useMemo, useCallback, ReactNode } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as Crypto from 'expo-crypto';
 import { useAuth, UserProfile } from './AuthContext';
+import { apiRequest, getApiUrl } from '@/lib/query-client';
+import { fetch } from 'expo/fetch';
 
 export interface Message {
   id: string;
@@ -11,7 +11,12 @@ export interface Message {
   type: 'text' | 'image' | 'video' | 'voice';
   mediaUri?: string;
   duration?: number;
-  timestamp: number;
+  createdAt: string;
+}
+
+export interface ChatParticipant {
+  userId: string;
+  role: string;
 }
 
 export interface Chat {
@@ -19,13 +24,12 @@ export interface Chat {
   type: 'direct' | 'group' | 'channel';
   name: string;
   avatar: string | null;
-  participants: string[];
-  admins: string[];
+  description?: string;
   creatorId: string;
   inviteCode: string;
+  participants: ChatParticipant[];
   lastMessage?: Message;
-  description?: string;
-  createdAt: number;
+  createdAt: string;
 }
 
 export interface Contact {
@@ -34,15 +38,14 @@ export interface Contact {
   name: string;
   avatar: string | null;
   bio: string;
-  isOnline: boolean;
 }
 
 interface DataContextValue {
   chats: Chat[];
   contacts: Contact[];
   blockedUsers: string[];
-  getMessages: (chatId: string) => Message[];
-  sendMessage: (chatId: string, msg: Omit<Message, 'id' | 'chatId' | 'timestamp'>) => Promise<void>;
+  getMessages: (chatId: string) => Promise<Message[]>;
+  sendMessage: (chatId: string, msg: { senderId: string; text?: string; type: string; mediaUri?: string; duration?: number }) => Promise<void>;
   createDirectChat: (contactId: string) => Promise<string>;
   createGroup: (name: string, participants: string[], description?: string) => Promise<string>;
   createChannel: (name: string, description?: string) => Promise<string>;
@@ -58,207 +61,141 @@ interface DataContextValue {
 
 const DataContext = createContext<DataContextValue | null>(null);
 
-const DEMO_CONTACTS: Contact[] = [
-  { id: 'c1', username: 'john_doe', name: 'John Doe', avatar: null, bio: 'Hey there! I am using Asobs Gram', isOnline: true },
-  { id: 'c2', username: 'jane_smith', name: 'Jane Smith', avatar: null, bio: 'Available', isOnline: false },
-  { id: 'c3', username: 'alex_dev', name: 'Alex Developer', avatar: null, bio: 'Building cool stuff', isOnline: true },
-  { id: 'c4', username: 'sarah_m', name: 'Sarah Miller', avatar: null, bio: 'Love coding!', isOnline: false },
-  { id: 'c5', username: 'mike_t', name: 'Mike Turner', avatar: null, bio: 'Photography enthusiast', isOnline: true },
-];
-
 export function DataProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const [chats, setChats] = useState<Chat[]>([]);
-  const [messages, setMessages] = useState<Record<string, Message[]>>({});
+  const [contacts, setContacts] = useState<Contact[]>([]);
   const [blockedUsers, setBlockedUsers] = useState<string[]>([]);
-  const [contacts] = useState<Contact[]>(DEMO_CONTACTS);
 
   const loadData = useCallback(async () => {
-    if (!user) return;
+    if (!user) {
+      setChats([]);
+      setContacts([]);
+      setBlockedUsers([]);
+      return;
+    }
     try {
-      const [chatsData, msgsData, blockedData] = await Promise.all([
-        AsyncStorage.getItem(`chats_${user.id}`),
-        AsyncStorage.getItem(`messages_${user.id}`),
-        AsyncStorage.getItem(`blocked_${user.id}`),
+      const baseUrl = getApiUrl();
+
+      const [chatsRes, usersRes, blockedRes] = await Promise.all([
+        fetch(new URL('/api/chats', baseUrl).toString(), { credentials: 'include' }),
+        fetch(new URL('/api/users', baseUrl).toString(), { credentials: 'include' }),
+        fetch(new URL('/api/blocked', baseUrl).toString(), { credentials: 'include' }),
       ]);
-      if (chatsData) setChats(JSON.parse(chatsData));
-      if (msgsData) setMessages(JSON.parse(msgsData));
-      if (blockedData) setBlockedUsers(JSON.parse(blockedData));
-    } catch {}
+
+      if (chatsRes.ok) {
+        const data = await chatsRes.json();
+        setChats(data);
+      }
+      if (usersRes.ok) {
+        const data = await usersRes.json();
+        setContacts(data.map((u: any) => ({
+          id: u.id,
+          username: u.username,
+          name: u.name,
+          avatar: u.avatar,
+          bio: u.bio || '',
+        })));
+      }
+      if (blockedRes.ok) {
+        const data = await blockedRes.json();
+        setBlockedUsers(data);
+      }
+    } catch (err) {
+      console.error('Load data error:', err);
+    }
   }, [user]);
 
   useEffect(() => { loadData(); }, [loadData]);
 
-  const saveChats = async (newChats: Chat[]) => {
-    if (!user) return;
-    setChats(newChats);
-    await AsyncStorage.setItem(`chats_${user.id}`, JSON.stringify(newChats));
-  };
-
-  const saveMessages = async (newMsgs: Record<string, Message[]>) => {
-    if (!user) return;
-    setMessages(newMsgs);
-    await AsyncStorage.setItem(`messages_${user.id}`, JSON.stringify(newMsgs));
-  };
-
-  const getMessages = useCallback((chatId: string) => messages[chatId] || [], [messages]);
-
-  const sendMessage = useCallback(async (chatId: string, msg: Omit<Message, 'id' | 'chatId' | 'timestamp'>) => {
-    if (!user) return;
-    const newMsg: Message = {
-      ...msg,
-      id: Crypto.randomUUID(),
-      chatId,
-      timestamp: Date.now(),
-    };
-    const chatMsgs = [...(messages[chatId] || []), newMsg];
-    const newMsgs = { ...messages, [chatId]: chatMsgs };
-    const newChats = chats.map(c => c.id === chatId ? { ...c, lastMessage: newMsg } : c);
-    await saveMessages(newMsgs);
-    await saveChats(newChats);
-
-    if (msg.type === 'text') {
-      const chat = chats.find(c => c.id === chatId);
-      if (chat && chat.type === 'direct') {
-        const otherContact = contacts.find(c => chat.participants.includes(c.id));
-        if (otherContact) {
-          setTimeout(async () => {
-            const replies = [
-              'Sure thing!', 'Got it, thanks!', 'Sounds good to me',
-              'Let me think about that...', 'Absolutely!', 'I agree',
-              'Interesting, tell me more', 'Haha, nice one!',
-            ];
-            const replyMsg: Message = {
-              id: Crypto.randomUUID(),
-              chatId,
-              senderId: otherContact.id,
-              text: replies[Math.floor(Math.random() * replies.length)],
-              type: 'text',
-              timestamp: Date.now(),
-            };
-            const updatedMsgs = { ...newMsgs, [chatId]: [...chatMsgs, replyMsg] };
-            const updatedChats = newChats.map(c => c.id === chatId ? { ...c, lastMessage: replyMsg } : c);
-            setMessages(updatedMsgs);
-            setChats(updatedChats);
-            if (user) {
-              await AsyncStorage.setItem(`messages_${user.id}`, JSON.stringify(updatedMsgs));
-              await AsyncStorage.setItem(`chats_${user.id}`, JSON.stringify(updatedChats));
-            }
-          }, 1000 + Math.random() * 2000);
-        }
-      }
+  const getMessages = useCallback(async (chatId: string): Promise<Message[]> => {
+    try {
+      const baseUrl = getApiUrl();
+      const res = await fetch(new URL(`/api/chats/${chatId}/messages`, baseUrl).toString(), { credentials: 'include' });
+      if (res.ok) return await res.json();
+    } catch (err) {
+      console.error('Get messages error:', err);
     }
-  }, [user, messages, chats, contacts]);
+    return [];
+  }, []);
+
+  const sendMessage = useCallback(async (chatId: string, msg: { senderId: string; text?: string; type: string; mediaUri?: string; duration?: number }) => {
+    await apiRequest('POST', `/api/chats/${chatId}/messages`, {
+      text: msg.text,
+      type: msg.type,
+      mediaUri: msg.mediaUri,
+      duration: msg.duration,
+    });
+    await loadData();
+  }, [loadData]);
 
   const createDirectChat = useCallback(async (contactId: string) => {
-    if (!user) return '';
-    const existing = chats.find(c => c.type === 'direct' && c.participants.includes(contactId));
-    if (existing) return existing.id;
-    const contact = contacts.find(c => c.id === contactId);
-    if (!contact) return '';
-    const id = Crypto.randomUUID();
-    const chat: Chat = {
-      id,
+    const res = await apiRequest('POST', '/api/chats', {
       type: 'direct',
-      name: contact.name,
-      avatar: contact.avatar,
-      participants: [user.id, contactId],
-      admins: [],
-      creatorId: user.id,
-      inviteCode: '',
-      createdAt: Date.now(),
-    };
-    await saveChats([chat, ...chats]);
-    return id;
-  }, [user, chats, contacts]);
+      contactId,
+    });
+    const chat = await res.json();
+    await loadData();
+    return chat.id;
+  }, [loadData]);
 
   const createGroup = useCallback(async (name: string, participants: string[], description?: string) => {
-    if (!user) return '';
-    const id = Crypto.randomUUID();
-    const inviteCode = Crypto.randomUUID().slice(0, 8);
-    const chat: Chat = {
-      id,
+    const res = await apiRequest('POST', '/api/chats', {
       type: 'group',
       name,
-      avatar: null,
-      participants: [user.id, ...participants],
-      admins: [user.id],
-      creatorId: user.id,
-      inviteCode,
-      description: description || '',
-      createdAt: Date.now(),
-    };
-    await saveChats([chat, ...chats]);
-    return id;
-  }, [user, chats]);
+      description,
+      participantIds: participants,
+    });
+    const chat = await res.json();
+    await loadData();
+    return chat.id;
+  }, [loadData]);
 
   const createChannel = useCallback(async (name: string, description?: string) => {
-    if (!user) return '';
-    const id = Crypto.randomUUID();
-    const inviteCode = Crypto.randomUUID().slice(0, 8);
-    const chat: Chat = {
-      id,
+    const res = await apiRequest('POST', '/api/chats', {
       type: 'channel',
       name,
-      avatar: null,
-      participants: [user.id],
-      admins: [user.id],
-      creatorId: user.id,
-      inviteCode,
-      description: description || '',
-      createdAt: Date.now(),
-    };
-    await saveChats([chat, ...chats]);
-    return id;
-  }, [user, chats]);
+      description,
+    });
+    const chat = await res.json();
+    await loadData();
+    return chat.id;
+  }, [loadData]);
 
   const joinByInvite = useCallback(async (inviteCode: string) => {
-    if (!user) return null;
-    const chat = chats.find(c => c.inviteCode === inviteCode);
-    if (!chat) return null;
-    if (chat.participants.includes(user.id)) return chat.id;
-    const updated = { ...chat, participants: [...chat.participants, user.id] };
-    const newChats = chats.map(c => c.id === chat.id ? updated : c);
-    await saveChats(newChats);
-    return chat.id;
-  }, [user, chats]);
+    try {
+      const res = await apiRequest('POST', `/api/chats/join/${inviteCode}`);
+      const chat = await res.json();
+      await loadData();
+      return chat.id;
+    } catch {
+      return null;
+    }
+  }, [loadData]);
 
   const blockUser = useCallback(async (userId: string) => {
-    if (!user) return;
-    const newBlocked = [...blockedUsers, userId];
-    setBlockedUsers(newBlocked);
-    await AsyncStorage.setItem(`blocked_${user.id}`, JSON.stringify(newBlocked));
-  }, [user, blockedUsers]);
+    await apiRequest('POST', `/api/blocked/${userId}`);
+    setBlockedUsers(prev => [...prev, userId]);
+  }, []);
 
   const unblockUser = useCallback(async (userId: string) => {
-    if (!user) return;
-    const newBlocked = blockedUsers.filter(id => id !== userId);
-    setBlockedUsers(newBlocked);
-    await AsyncStorage.setItem(`blocked_${user.id}`, JSON.stringify(newBlocked));
-  }, [user, blockedUsers]);
+    await apiRequest('DELETE', `/api/blocked/${userId}`);
+    setBlockedUsers(prev => prev.filter(id => id !== userId));
+  }, []);
 
   const isBlocked = useCallback((userId: string) => blockedUsers.includes(userId), [blockedUsers]);
 
   const getContact = useCallback((id: string) => contacts.find(c => c.id === id), [contacts]);
 
   const deleteChat = useCallback(async (chatId: string) => {
-    const newChats = chats.filter(c => c.id !== chatId);
-    const newMsgs = { ...messages };
-    delete newMsgs[chatId];
-    await saveChats(newChats);
-    await saveMessages(newMsgs);
-  }, [chats, messages]);
+    await apiRequest('DELETE', `/api/chats/${chatId}`);
+    setChats(prev => prev.filter(c => c.id !== chatId));
+  }, []);
 
   const leaveChat = useCallback(async (chatId: string) => {
-    if (!user) return;
-    const newChats = chats.map(c => {
-      if (c.id === chatId) {
-        return { ...c, participants: c.participants.filter(p => p !== user.id) };
-      }
-      return c;
-    }).filter(c => c.participants.length > 0);
-    await saveChats(newChats);
-  }, [user, chats]);
+    await apiRequest('POST', `/api/chats/${chatId}/leave`);
+    setChats(prev => prev.filter(c => c.id !== chatId));
+  }, []);
 
   const value = useMemo(() => ({
     chats, contacts, blockedUsers, getMessages, sendMessage,

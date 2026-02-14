@@ -13,14 +13,17 @@ import * as Haptics from 'expo-haptics';
 function ChatItem({ chat, theme, userId }: { chat: Chat; theme: any; userId: string }) {
   const { getContact } = useData();
 
+  const otherParticipantId = chat.type === 'direct'
+    ? (chat.participants?.find(p => p.userId !== userId)?.userId || '')
+    : '';
   const displayName = chat.type === 'direct'
-    ? (getContact(chat.participants.find(p => p !== userId) || '')?.name || chat.name)
+    ? (getContact(otherParticipantId)?.name || chat.name)
     : chat.name;
 
   const initial = displayName.charAt(0).toUpperCase();
   const lastMsg = chat.lastMessage;
   const time = lastMsg
-    ? new Date(lastMsg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    ? new Date(lastMsg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     : '';
 
   const msgPreview = lastMsg
@@ -83,15 +86,10 @@ export default function ChatsScreen() {
 
   const directAndGroupChats = useMemo(() =>
     chats
-      .filter(c => (c.type === 'direct' || c.type === 'group') && c.participants.includes(user?.id || ''))
+      .filter(c => c.type === 'direct' || c.type === 'group')
       .filter(c => {
         if (!search) return true;
         return c.name.toLowerCase().includes(search.toLowerCase());
-      })
-      .sort((a, b) => {
-        const aTime = a.lastMessage?.timestamp || a.createdAt;
-        const bTime = b.lastMessage?.timestamp || b.createdAt;
-        return bTime - aTime;
       }),
     [chats, search, user]
   );
@@ -150,7 +148,6 @@ export default function ChatsScreen() {
                 <Text style={[styles.contactName, { color: theme.text, fontFamily: 'Inter_500Medium' }]}>{contact.name}</Text>
                 <Text style={[styles.contactUsername, { color: theme.textSecondary, fontFamily: 'Inter_400Regular' }]}>@{contact.username}</Text>
               </View>
-              {contact.isOnline ? <View style={[styles.onlineDot, { backgroundColor: theme.online }]} /> : null}
             </Pressable>
           ))}
         </View>

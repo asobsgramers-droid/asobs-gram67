@@ -1,6 +1,6 @@
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 import {
-  View, Text, FlatList, TextInput, Pressable, StyleSheet, Platform, Alert, Share,
+  View, Text, FlatList, TextInput, Pressable, StyleSheet, Platform, Alert,
 } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -13,7 +13,7 @@ import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 
 function ChannelMessage({ message, theme }: { message: Message; theme: any }) {
-  const time = new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const time = new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
   return (
     <View style={styles.channelMsg}>
@@ -36,23 +36,37 @@ export default function ChannelScreen() {
   const { chats, getMessages, sendMessage, leaveChat } = useData();
   const insets = useSafeAreaInsets();
   const [text, setText] = useState('');
+  const [messages, setMessages] = useState<Message[]>([]);
   const inputRef = useRef<TextInput>(null);
 
   const chat = chats.find(c => c.id === id);
-  const messages = getMessages(id || '');
   const reversedMessages = [...messages].reverse();
-  const isAdmin = chat?.admins.includes(user?.id || '') || false;
+  const isAdmin = chat?.participants?.some(p => p.userId === user?.id && p.role === 'admin') || false;
 
   const webTopInset = Platform.OS === 'web' ? 67 : 0;
+
+  useEffect(() => {
+    if (!id) return;
+    let mounted = true;
+    const load = async () => {
+      const msgs = await getMessages(id);
+      if (mounted) setMessages(msgs);
+    };
+    load();
+    const interval = setInterval(load, 3000);
+    return () => { mounted = false; clearInterval(interval); };
+  }, [id, getMessages]);
 
   const handleSend = useCallback(async () => {
     if (!text.trim() || !id || !isAdmin) return;
     const msgText = text.trim();
     setText('');
     await sendMessage(id, { senderId: user?.id || '', text: msgText, type: 'text' });
+    const msgs = await getMessages(id);
+    setMessages(msgs);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     inputRef.current?.focus();
-  }, [text, id, user, sendMessage, isAdmin]);
+  }, [text, id, user, sendMessage, isAdmin, getMessages]);
 
   const handleShareInvite = async () => {
     if (!chat?.inviteCode) return;
@@ -84,7 +98,7 @@ export default function ChannelScreen() {
             {chat.name}
           </Text>
           <Text style={[styles.headerSubs, { color: theme.textTertiary, fontFamily: 'Inter_400Regular' }]}>
-            {chat.participants.length} {chat.participants.length === 1 ? 'subscriber' : 'subscribers'}
+            {chat.participants?.length || 0} {(chat.participants?.length || 0) === 1 ? 'subscriber' : 'subscribers'}
           </Text>
         </View>
         <View style={styles.headerActions}>

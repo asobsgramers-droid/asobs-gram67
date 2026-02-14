@@ -9,7 +9,7 @@ import { useData, Chat } from '@/contexts/DataContext';
 import * as Haptics from 'expo-haptics';
 
 function ChannelItem({ channel, theme }: { channel: Chat; theme: any }) {
-  const memberCount = channel.participants.length;
+  const memberCount = channel.participants?.length || 0;
   const initial = channel.name.charAt(0).toUpperCase();
   const channelColors = ['#FF6B6B', '#4ECDC4', '#45B7D1', '#96CEB4', '#FFEAA7', '#DDA0DD'];
   const colorIndex = channel.name.length % channelColors.length;
@@ -50,9 +50,8 @@ export default function ChannelsScreen() {
 
   const channels = useMemo(() =>
     chats
-      .filter(c => c.type === 'channel' && c.participants.includes(user?.id || ''))
-      .filter(c => !search || c.name.toLowerCase().includes(search.toLowerCase()))
-      .sort((a, b) => b.createdAt - a.createdAt),
+      .filter(c => c.type === 'channel')
+      .filter(c => !search || c.name.toLowerCase().includes(search.toLowerCase())),
     [chats, search, user]
   );
 
