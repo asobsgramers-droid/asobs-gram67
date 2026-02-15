@@ -1,4 +1,5 @@
-import express from "express";
+import 'dotenv/config'
+import express from 'express'
 import type { Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import * as fs from "fs";
@@ -233,18 +234,18 @@ function setupErrorHandler(app: express.Application) {
   configureExpoAndLanding(app);
 
   const server = await registerRoutes(app);
+setupErrorHandler(app);
 
-  setupErrorHandler(app);
+const port = parseInt(process.env.PORT || "5000", 10);
 
-  const port = parseInt(process.env.PORT || "5000", 10);
-  server.listen(
-    {
-      port,
-      host: "0.0.0.0",
-      reusePort: true,
-    },
-    () => {
-      log(`express server serving on port ${port}`);
-    },
-  );
+server.listen(
+  {
+    port,
+    host: "localhost"
+  },
+  () => {
+    log(`express server serving on http://localhost:${port}`);
+  }
+);
+
 })();
